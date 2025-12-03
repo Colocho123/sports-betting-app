@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Sports Betting — Demo</title>
+  <style>
+    body{font-family:Inter,system-ui,Arial;margin:16px;background:#071127;color:#f8fafc}
+    .card{background:#0b1220;padding:18px;border-radius:10px;max-width:820px;margin:12px auto}
+    input{padding:8px;border-radius:6px;border:1px solid #1f2937;background:#071826;color:#fff;width:100%}
+    button{padding:8px 12px;border-radius:8px;border:none;background:#06b6d4;color:#022;cursor:pointer}
+    .muted{color:#9ca3af}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Sports Betting — Demo</h2>
+    <div id="authArea">
+      <h3>Registro</h3>
+      <input id="regEmail" placeholder="Email" /><br/><br/>
+      <input id="regPass" placeholder="Contraseña" type="password" /><br/><br/>
+      <button id="btnRegister">Crear cuenta</button>
+
+      <hr/>
+
+      <h3>Login</h3>
+      <input id="logEmail" placeholder="Email" /><br/><br/>
+      <input id="logPass" placeholder="Contraseña" type="password" /><br/><br/>
+      <button id="btnLogin">Iniciar sesión</button>
+    </div>
+
+    <div id="userArea" style="display:none;">
+      <h3>Panel de usuario</h3>
+      <div>Email: <span id="uEmail"></span></div>
+      <div>Saldo: $<span id="uBalance">0.00</span></div>
+      <br/>
+      <label>Recargar monto (USD)</label>
+      <input id="topupAmount" placeholder="10.00" value="10.00" /><br/><br/>
+      <div id="paypal-button-container"></div>
+      <br/>
+      <button id="btnLogout">Cerrar sesión</button>
+    </div>
+
+    <div id="messages" style="margin-top:12px;color:#9ca3af"></div>
+  </div>
+
+  <script>
+    // Utilities
+    function showMsg(t){ document.getElementById('messages').innerText = t; }
+    function setAuth(token, user){ localStorage.setItem('sb_token', token); localStorage.setItem('sb_user', JSON.stringify(user)); renderUser(user); }
+    function logout(){ localStorage.removeItem('sb_token'); localStorage.removeItem('sb_user'); document.getElementById('authArea').style.display='block'; document.getElementById('userArea').style.display='none'; showMsg('Sesión cerrada'); }
+
+    async function api(path, method='GET', body) {
+      const token = localStorage.getItem('sb_token');
+      const headers = {'Content-Type':'application/json'};
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+      const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+      return res.json();
+    }
+
+    document.getElementById('btnRegister').addEventListener('click', async () => {
+      const email = document.getElementById('regEmail').value;
+      const password = document.getElementById('regPass').value;
+      const r = await api('/api/register', 'POST', { email, password });
+      if (r.error) return showMsg('Error: ' + r.error);
+      setAuth(r.token, r.user);
+      showMsg('Registrado correctamente');
+    });
+
+    document.getElementById('btnLogin').addEventListener('click', async () => {
+      const email = document.getElementById('logEmail').value;
+      const password = document.getElementById('logPass').value;
+      const r = await api('/api/login', 'POST', { email, password });
+      if (r.error) return showMsg('Error: ' + r.error);
+      setAuth(r.token, r.user);
+      showMsg('Login correcto');
+    });
+
+    document.getElementById('btnLogout').addEventListener('click', () => logout());
+
+    function renderUser(user) {
+      document.getElementById('authArea').style.display='none';
+      document.getElementById('userArea').style.display='block';
+      document.getElementById('uEmail').innerText = user.email;
+      document.getElementById('uBalance').innerText = (user.balance_cents/100).toFixed(2);
+    }
+
+    // On load, if token exists, fetch profile
+    (async function init(){
+      try {
+        const cfg = await fetch('/api/config').then(r => r.json());
+        if (!cfg || !cfg.paypalClientId) {
+          console.warn('PayPal client id not available from /api/config. Ensure env var is set.');
+        }
+        // Dynamically inject PayPal SDK with returned client id
+        const clientId = cfg.paypalClientId || 'REPLACE_WITH_CLIENT_ID';
+        const script = document.createElement('script');
+        script.src = 'https://www.paypal.com/sdk/js?client-id=' + clientId + '&currency=USD&intent=capture';
+        script.onload = () => {
+          initPayPalButtons();
+        };
+        document.head.appendChild(script);
+      } catch (e) {
+        console.error('Error loading config', e);
+        showMsg('Error cargando configuración');
+      }
+
+      const stored = localStorage.getItem('sb_token') ? true : false;
+      if (stored) {
+        const me = await api('/api/me');
+        if (me.user) {
+          localStorage.setItem('sb_user', JSON.stringify(me.user));
+          renderUser(me.user);
+        } else {
+          logout();
+        }
+      }
+    })();
+
+    // PayPal integration using Buttons provided by SDK
+    function initPayPalButtons() {
+      if (!window.paypal) {
+        showMsg('PayPal SDK no cargado.');
+        return;
+      }
+      paypal.Buttons({
+        style: { layout: 'vertical', label: 'pay' },
+        createOrder: async function(data, actions) {
+          const amount = parseFloat(document.getElementById('topupAmount').value) || 0;
+          if (amount <= 0) { showMsg('Monto inválido'); throw new Error('Monto inválido'); }
+          const res = await api('/api/create-order', 'POST', { amount });
+          if (res.error) { showMsg('Error creando orden: ' + res.error); throw new Error(res.error); }
+          return res.id;
+        },
+        onApprove: async function(data, actions) {
+          const res = await api('/api/capture-order', 'POST', { orderID: data.orderID });
+          if (res.error) { showMsg('Error al capturar: ' + res.error); return; }
+          localStorage.setItem('sb_user', JSON.stringify(res.user));
+          renderUser(res.user);
+          showMsg('Pago exitoso. Saldo actualizado');
+        },
+        onError: function(err) {
+          console.error('PayPal error', err);
+          showMsg('Error PayPal: ' + err);
+        }
+      }).render('#paypal-button-container');
+    }
+  </script>
+</body>
+</html>
